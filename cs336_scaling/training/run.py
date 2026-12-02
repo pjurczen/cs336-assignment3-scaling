@@ -19,7 +19,13 @@ from cs336_scaling.internal_client import (
     post_internal_worker_event,
 )
 from cs336_scaling.log.setup import configure_logging
-from cs336_scaling.modal_utils import MODAL_SECRETS, VOLUME_MOUNTS, app, build_image
+from cs336_scaling.modal_utils import (
+    MODAL_SECRETS,
+    VOLUME_MOUNTS,
+    app,
+    build_image,
+    output_volume,
+)
 from cs336_scaling.schemas.event import (
     PreemptedEvent,
     RunHeartbeatEvent,
@@ -28,6 +34,7 @@ from cs336_scaling.schemas.event import (
 )
 from cs336_scaling.schemas.experiment import TimeoutReason, UnexpectedReason
 from cs336_scaling.tokenized_data import DCLMData
+from cs336_scaling.training import checkpoint
 from cs336_scaling.training.data import Batch, download_data
 from cs336_scaling.training.loop import OuterLossResult, outer_loss
 from cs336_scaling.training.model.basic_model import (
@@ -96,6 +103,8 @@ TRAINING_FUNCTION_KWARGS = dict(
     ephemeral_disk=512 * 1024,
     # Shut the A100 down right after a run instead of idling (billed) for 60s.
     scaledown_window=2,
+    # Restart right away after a preemption; long runs resume from their checkpoint.
+    retries=modal.Retries(max_retries=3, initial_delay=0.0),
 )
 
 
@@ -104,6 +113,7 @@ def run_training(
     training_config: TrainingConfig, sunet_id: str, experiment_id: int
 ) -> TrainingResult:
     train_started_at: float | None = None
+    prior_training_seconds = 0.0  # training time from earlier attempts (checkpoint)
     modal_function_call_id = modal.current_function_call_id()
     if modal_function_call_id is None:
         raise ValueError(
@@ -157,11 +167,11 @@ def run_training(
 
     def elapsed_training_seconds() -> float:
         if train_started_at is None:
-            return 0.0
-        return time.perf_counter() - train_started_at
+            return prior_training_seconds
+        return prior_training_seconds + time.perf_counter() - train_started_at
 
     def run() -> TrainingResult:
-        nonlocal train_started_at
+        nonlocal train_started_at, prior_training_seconds
         mesh = jax.make_mesh(
             (jax.device_count(),), ("fsdp",), axis_types=(AxisType.Explicit,)
         )
@@ -241,6 +251,33 @@ def run_training(
         optimizer = training_config.optimizer_config.build(training_config)
         opt_state = optimizer.init(model)
 
+        # Resume after a preemption: same experiment directory, same config
+        checkpoint_root = output_path / "checkpoint"
+        start_chunk = 0
+        resumed_val_losses: list[float] = []
+        # No output_volume.reload(): it fails while log.log is open, and a retried
+        # container mounts the latest committed state anyway.
+        restored = checkpoint.load(
+            checkpoint_root, training_config.unique_id, (model, opt_state)
+        )
+        if restored is not None:
+            (model, opt_state), meta = restored
+            start_chunk = meta.next_chunk
+            resumed_val_losses = list(meta.val_losses)
+            prior_training_seconds = meta.training_seconds
+            logger.info(
+                "checkpoint_restored",
+                extra=log_extra
+                      | {
+                          "next_chunk": start_chunk,
+                          "prior_training_seconds": round(prior_training_seconds, 3),
+                      },
+            )
+            print(
+                f"resuming at chunk {start_chunk} "
+                f"({prior_training_seconds:.0f}s already trained)"
+            )
+
         logger.info("compilation_started", extra=log_extra)
         compile_start = time.perf_counter()
         estimated_memory = show_memory_analysis(
@@ -271,7 +308,7 @@ def run_training(
         logger.info("training_loop_started", extra=log_extra)
         timeout_report_lock = threading.Lock()
         timeout_reported: bool = False
-        val_losses: list[float] = []
+        val_losses: list[float] = resumed_val_losses
 
         def post_training_timed_out(elapsed_seconds: float) -> None:
             nonlocal timeout_reported
@@ -292,7 +329,7 @@ def run_training(
         def cancel_modal_call_after_timeout() -> None:
             grace_max_runtime = training_config.max_runtime_seconds * 1.05 + 10
             assert train_started_at is not None
-            cancel_at = train_started_at + grace_max_runtime
+            cancel_at = train_started_at + grace_max_runtime - prior_training_seconds
             while (remaining_seconds := cancel_at - time.perf_counter()) > 0:
                 elapsed_seconds = elapsed_training_seconds()
                 try:
@@ -355,7 +392,7 @@ def run_training(
         res: OuterLossResult | None = None
         train_started_at = time.perf_counter()
         threading.Thread(target=cancel_modal_call_after_timeout, daemon=True).start()
-        for i in range(training_config.n_evals):
+        for i in range(start_chunk, training_config.n_evals):
             raise_if_training_timed_out(
                 elapsed_training_seconds(),
                 training_config.max_runtime_seconds,
@@ -405,6 +442,18 @@ def run_training(
                 }
             )
             print(f"{res.val_loss} {res.train_losses}")
+            if i < training_config.n_evals - 1:
+                checkpoint.save(
+                    checkpoint_root,
+                    (model, opt_state),
+                    checkpoint.CheckpointMeta(
+                        unique_id=training_config.unique_id,
+                        next_chunk=i + 1,
+                        val_losses=list(val_losses),
+                        training_seconds=elapsed_training_seconds(),
+                    ),
+                )
+                output_volume.commit()
         if res is None:
             raise RuntimeError("training_config did not schedule any training chunks")
 
@@ -432,6 +481,8 @@ def run_training(
             }
         )
         wandb.finish()
+        checkpoint.clear(checkpoint_root)  # finished: nothing left to resume
+        output_volume.commit()
 
         post_internal_finish(
             experiment_id,
