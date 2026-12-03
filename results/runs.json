@@ -2601,7 +2601,7 @@
     "experiment_id": 48,
     "label": "final-d896-b92-lr0.016",
     "kind": "final",
-    "status": "running",
+    "status": "completed",
     "unique_id": "b82c7d9576fc334589ea",
     "training_config": {
       "architecture_config": {
@@ -2641,13 +2641,30 @@
     },
     "function_call_id": "fc-01M8WA94VGK5JEPD3RG792SM0K",
     "submitted_at": "2026-12-02T21:23:59+00:00",
-    "finished_at": null,
-    "val_losses": null,
-    "final_val_loss": null,
-    "training_seconds": null,
-    "charged_seconds": null,
-    "model_params": null,
-    "estimated_memory_bytes": null,
+    "finished_at": "2026-12-03T09:58:46+00:00",
+    "val_losses": [
+      3.7293310165405273,
+      3.528183698654175,
+      3.458317995071411,
+      3.405134677886963,
+      3.3660850524902344,
+      3.3296284675598145,
+      3.297715902328491,
+      3.265760898590088,
+      3.2353482246398926,
+      3.1976165771484375,
+      3.1642279624938965,
+      3.128338098526001,
+      3.096133232116699,
+      3.072535514831543,
+      3.0551438331604004,
+      3.0477941036224365
+    ],
+    "final_val_loss": 3.0477941036224365,
+    "training_seconds": 35364.628689257,
+    "charged_seconds": 35364.628689257,
+    "model_params": 191442048,
+    "estimated_memory_bytes": 65081304040.0,
     "error": null
   }
 ]

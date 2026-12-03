@@ -151,7 +151,10 @@ Sweep results (final val loss):
   - Checkpoint after every eval chunk, automatic retry on preemption
 - [x] Predicted loss (recorded before the run): **3.19** with floor, **2.98** without
   - LR and batch are capped below the laws, so the actual loss is likely somewhat higher
-- [ ] Actual loss: running (submitted 2026-12-02)
+- [x] Actual loss: **3.048**, between the two predictions (+2.3% vs no floor, −4.3% vs with floor)
+  - 9.82 h of training (82% of the 12 h: the speed allowances were conservative)
+  - Restarted once by the automatic retry, before its first checkpoint; the lost minutes are not in the 9.82 h
+  - Even with capped LR and batch it beat the floor prediction, so the fitted floor (E = 2.74) is likely too high
 
 | Quantity at C = 2.84e18 | Scaling law | Final run                  |
 |-------------------------|-------------|----------------------------|
@@ -160,7 +163,27 @@ Sweep results (final val loss):
 | Tokens / param          | 23          | 26                         |
 | Batch (sequences)       | ~2,300      | 92 (memory cap)            |
 | Peak LR                 | ~0.097      | 0.016 (LR cap)             |
-| Loss                    | 2.98 / 3.19 | running                    |
+| Loss                    | 2.98 / 3.19 | **3.048**                  |
+
+#### Results vs expectations
+
+- **N and D laws held:** the final run sits on both extrapolated lines, ~2 decades beyond the largest experiment (
+  3.4e16 → 2.84e18)
+- **Loss, no floor:** 2.3% too optimistic, a good result for this extrapolation distance
+- **Loss, with floor:** 4.3% too pessimistic; the fit was under-determined, not the form wrong
+  - 3 parameters from 3 points: the floor comes only from the drop slowing from −0.217 to −0.181 per half-decade
+  - Moving each point by ±0.01 changes E from 0.00 to 3.31 and the prediction from 2.96 to 3.39 (actual 3.048 is inside)
+  - Refit with the final run as a 4th point (post-hoc): E ≈ 1.65 instead of 2.74
+- **Likely sources of error in the 3 points:** different LR / batch at C₄ (fitted) than at C₂, C₃ (measured); the C₂
+  parabola vertex
+  dips below both measured points (flat left side); seed noise never measured
+- **The final run was not quite at the optimum:** LR and batch capped far below the laws, N 135M vs 143M; so the true
+  compute-optimal loss at C_final is probably at or below 3.048, which makes the no-floor law look even better
+- **Batch and LR laws:** could not be tested, since both were capped; they mattered for running 3.4 at good settings
+- **Speed:** training took 9.82 h vs 10.8 h planned; the allowances (0.90 × 0.92) were more cautious than needed
+- **With more budget:** budgets spread over more decades of C (L11 p24 spans ~4), repeated seeds to measure noise, one
+  LR /
+  batch rule for every budget, and gradient accumulation to reach the larger batch the law asks for
 
 ### Budget ledger
 
@@ -172,4 +195,4 @@ Sweep results (final val loss):
 | 3.6 checks (d896)      |           | 0.03          |
 | Reserve                | 0.35      | (used by 3.3) |
 | **Total experiments**  | **3.0**   | **2.93**      |
-| Final                  | 12        | running       |
+| Final                  | 12        | 9.82          |
